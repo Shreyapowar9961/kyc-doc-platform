@@ -13,8 +13,8 @@ interface AdminUser {
   createdAt: string;
 }
 
-const ROLES: Role[] = ["APPLICANT", "OFFICER", "MANAGER", "FRAUD_ANALYST", "AUDITOR", "ADMIN"];
-const STAFF_ROLES: Role[] = ["OFFICER", "MANAGER", "FRAUD_ANALYST", "AUDITOR", "ADMIN"];
+const ROLES: Role[] = ["APPLICANT", "OFFICER", "AUDITOR", "ADMIN"];
+const STAFF_ROLES: Role[] = ["OFFICER", "AUDITOR", "ADMIN"];
 
 export default function AdminUsersPage() {
   const router = useRouter();
@@ -278,7 +278,7 @@ export default function AdminUsersPage() {
           <div className="bg-white rounded-2xl max-w-md w-full p-6 shadow-2xl animate-in fade-in zoom-in-95">
             <h3 className="text-lg font-bold text-slate-900 mb-1">Provision Staff Account</h3>
             <p className="text-xs text-slate-500 mb-4">
-              Authorized admin provisioning for loan officers, managers, fraud analysts, and auditors.
+              Authorized admin provisioning for verification officers, compliance auditors, and administrators.
             </p>
 
             {provisionError && (

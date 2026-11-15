@@ -24,7 +24,7 @@ export default function OfficerQueuePage() {
       router.push("/login");
       return;
     }
-    if (!["OFFICER", "MANAGER", "FRAUD_ANALYST", "ADMIN"].includes(cur.role)) {
+    if (!["OFFICER", "ADMIN"].includes(cur.role)) {
       router.push("/applications");
       return;
     }
@@ -123,33 +123,40 @@ export default function OfficerQueuePage() {
           <p className="text-sm text-slate-500 mt-1">There are no applications matching the selected criteria.</p>
         </div>
       ) : (
-        <div className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
-          <table className="w-full text-left text-sm">
+        <div className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-x-auto">
+          <table className="min-w-full text-left text-sm">
             <thead className="bg-slate-50 border-b border-slate-200 text-xs font-bold text-slate-600 uppercase">
               <tr>
-                <th className="px-6 py-3.5">Application</th>
-                <th className="px-6 py-3.5">Applicant</th>
-                <th className="px-6 py-3.5">Submitted</th>
-                <th className="px-6 py-3.5">Documents</th>
-                <th className="px-6 py-3.5">Status</th>
-                <th className="px-6 py-3.5 text-right">Action</th>
+                <th className="px-5 py-3.5 whitespace-nowrap">Application</th>
+                <th className="px-5 py-3.5 whitespace-nowrap">Applicant</th>
+                <th className="px-5 py-3.5 whitespace-nowrap">Submitted</th>
+                <th className="px-5 py-3.5 whitespace-nowrap">Documents</th>
+                <th className="px-5 py-3.5 whitespace-nowrap">Status</th>
+                <th className="px-5 py-3.5 text-right whitespace-nowrap">Action</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
               {filteredApps.map((app) => (
                 <tr key={app.id} className="hover:bg-slate-50/80 transition">
-                  <td className="px-6 py-4 font-semibold text-slate-900">{app.title}</td>
-                  <td className="px-6 py-4 text-slate-600">
+                  <td className="px-5 py-4 font-semibold text-slate-900 whitespace-nowrap">
+                    <Link
+                      href={`/officer/${app.id}`}
+                      className="text-indigo-600 hover:text-indigo-800 hover:underline font-bold inline-flex items-center gap-1.5"
+                    >
+                      {app.title} &rarr;
+                    </Link>
+                  </td>
+                  <td className="px-5 py-4 text-slate-600 whitespace-nowrap">
                     <div className="font-medium text-slate-900">{app.applicant?.name || "Applicant"}</div>
                     <div className="text-xs text-slate-400">{app.applicant?.email}</div>
                   </td>
-                  <td className="px-6 py-4 text-slate-500 text-xs">
+                  <td className="px-5 py-4 text-slate-500 text-xs whitespace-nowrap">
                     {app.submittedAt ? new Date(app.submittedAt).toLocaleDateString() : "Pending"}
                   </td>
-                  <td className="px-6 py-4 text-slate-600 font-medium">
+                  <td className="px-5 py-4 text-slate-600 font-medium whitespace-nowrap">
                     {(app as any)._count?.documents ?? app.documents?.length ?? 0}
                   </td>
-                  <td className="px-6 py-4">
+                  <td className="px-5 py-4 whitespace-nowrap">
                     <span
                       className={`text-[11px] font-bold px-2.5 py-0.5 rounded-full border ${
                         STATUS_BADGES[app.status] || "bg-slate-100"
@@ -158,12 +165,13 @@ export default function OfficerQueuePage() {
                       {app.status}
                     </span>
                   </td>
-                  <td className="px-6 py-4 text-right">
+                  <td className="px-5 py-4 text-right whitespace-nowrap">
                     <Link
                       href={`/officer/${app.id}`}
-                      className="px-3.5 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white font-medium text-xs transition shadow"
+                      className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white font-semibold text-xs transition shadow"
                     >
-                      Review
+                      <span>Review &amp; Approve</span>
+                      <span>&rarr;</span>
                     </Link>
                   </td>
                 </tr>

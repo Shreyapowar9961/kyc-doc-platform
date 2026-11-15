@@ -1,8 +1,7 @@
 // backend/server.js
 // KYC & Loan Document Platform — Express Server
 
-const path = require("path");
-require("dotenv").config({ path: path.resolve(__dirname, ".env") });
+require("./lib/dbGuard");
 const express = require("express");
 const cors = require("cors");
 const helmet = require("helmet");
@@ -13,6 +12,9 @@ const applicationsRouter = require("./routes/applications");
 const documentsRouter = require("./routes/documents");
 const historyRouter = require("./routes/history");
 const adminRouter = require("./routes/admin");
+const notificationsRouter = require("./routes/notifications");
+const policyRouter = require("./routes/policy");
+const { startOutboxWorker, stopOutboxWorker } = require("./lib/notifications");
 
 const app = express();
 const PORT = process.env.PORT || 4000;
@@ -46,6 +48,8 @@ app.use("/applications", applicationsRouter);
 app.use("/documents", documentsRouter);
 app.use("/history", historyRouter);
 app.use("/admin", adminRouter);
+app.use("/notifications", notificationsRouter);
+app.use("/policy", policyRouter);
 
 // Health check endpoint (public)
 app.get("/health", (req, res) => {
@@ -85,14 +89,31 @@ app.use((err, req, res, next) => {
   });
 });
 
-// ─── Start server ────────────────────────────────────────────────────────────
+// ─── Start server & Outbox Poller ───────────────────────────────────────────
 if (process.env.NODE_ENV !== "test") {
-  app.listen(PORT, () => {
+  const server = app.listen(PORT, () => {
     console.log(`\n🚀 KYC & Loan Platform API running on port ${PORT}`);
     // Mandatory Security Fix S9: Startup log prints boolean only, NEVER DATABASE_URL
     console.log(`🗄️  Database configured: ${Boolean(process.env.DATABASE_URL)}`);
     console.log(`🔒 Static public file uploads route: DISABLED (Authenticated streaming active)\n`);
   });
+
+  // Start background outbox polling worker
+  const pollInterval = parseInt(process.env.OUTBOX_POLL_INTERVAL_MS || "30000", 10);
+  startOutboxWorker(pollInterval);
+
+  // Graceful shutdown handling
+  const gracefulShutdown = async (signal) => {
+    console.log(`\nReceived ${signal}. Gracefully stopping outbox worker and closing server...`);
+    await stopOutboxWorker();
+    server.close(() => {
+      console.log("HTTP server closed.");
+      process.exit(0);
+    });
+  };
+
+  process.on("SIGTERM", () => gracefulShutdown("SIGTERM"));
+  process.on("SIGINT", () => gracefulShutdown("SIGINT"));
 }
 
 module.exports = app;

@@ -8,6 +8,8 @@ const request = require("supertest");
 const bcrypt = require("bcryptjs");
 const jwt = require("jsonwebtoken");
 
+jest.setTimeout(15000);
+
 // In-memory mock database state
 const mockUsers = [];
 const mockApplications = [];
@@ -15,12 +17,16 @@ const mockDocuments = [];
 const mockAuditLogs = [];
 const mockCheckResults = [];
 const mockReviews = [];
+const mockOtpChallenges = [];
+const mockOutboxJobs = [];
 
 let mockUserAutoId = 1;
 let mockDocAutoId = 1;
 let mockAppAutoId = 1;
 let mockReviewAutoId = 1;
 let mockCheckAutoId = 1;
+let mockOtpAutoId = 1;
+let mockOutboxAutoId = 1;
 
 // Mock Prisma client
 jest.mock("../lib/prisma", () => ({
@@ -48,6 +54,14 @@ jest.mock("../lib/prisma", () => ({
       if (where.email) return mockUsers.find((u) => u.email === where.email) || null;
       if (where.id) return mockUsers.find((u) => u.id === where.id) || null;
       return null;
+    }),
+    findFirst: jest.fn(async ({ where }) => {
+      return mockUsers.find((u) => {
+        if (where.phone && u.phone !== where.phone) return false;
+        if (where.isPhoneVerified !== undefined && u.isPhoneVerified !== where.isPhoneVerified) return false;
+        if (where.NOT && where.NOT.id && u.id === where.NOT.id) return false;
+        return true;
+      }) || null;
     }),
     findMany: jest.fn(async () => mockUsers),
     count: jest.fn(async (args) => {
@@ -149,6 +163,94 @@ jest.mock("../lib/prisma", () => ({
       return cr;
     }),
   },
+  otpChallenge: {
+    create: jest.fn(async ({ data }) => {
+      const chal = {
+        id: `chal_${mockOtpAutoId++}`,
+        userId: data.userId,
+        phone: data.phone,
+        purpose: data.purpose,
+        otpHash: data.otpHash,
+        attempts: data.attempts || 0,
+        maxAttempts: data.maxAttempts || 3,
+        expiresAt: data.expiresAt,
+        verifiedAt: null,
+        resendAfter: data.resendAfter,
+        ipAddress: data.ipAddress || null,
+        createdAt: new Date(),
+      };
+      mockOtpChallenges.push(chal);
+      return chal;
+    }),
+    findUnique: jest.fn(async ({ where }) => {
+      return mockOtpChallenges.find((c) => c.id === where.id) || null;
+    }),
+    update: jest.fn(async ({ where, data }) => {
+      const c = mockOtpChallenges.find((chal) => chal.id === where.id);
+      if (!c) return null;
+      Object.assign(c, data);
+      return c;
+    }),
+    updateMany: jest.fn(async ({ where, data }) => {
+      mockOtpChallenges.forEach((c) => {
+        if (where.userId && c.userId !== where.userId) return;
+        Object.assign(c, data);
+      });
+      return { count: 1 };
+    }),
+  },
+  outboxJob: {
+    create: jest.fn(async ({ data }) => {
+      const job = { id: `job_${mockOutboxAutoId++}`, ...data, status: "PENDING", createdAt: new Date() };
+      mockOutboxJobs.push(job);
+      return job;
+    }),
+    findMany: jest.fn(async () => mockOutboxJobs),
+    update: jest.fn(async ({ where, data }) => {
+      const j = mockOutboxJobs.find((job) => job.id === where.id);
+      if (j) Object.assign(j, data);
+      return j;
+    }),
+    updateMany: jest.fn(async () => ({ count: 1 })),
+  },
+  $queryRaw: jest.fn(async (strings, ...values) => {
+    const rawSql = strings.join("?");
+    if (rawSql.includes('UPDATE "OtpChallenge"') && rawSql.includes("attempts = attempts + 1")) {
+      const challengeId = values[0];
+      const chal = mockOtpChallenges.find((c) => c.id === challengeId);
+      if (chal && chal.attempts < chal.maxAttempts && chal.expiresAt > new Date() && !chal.verifiedAt) {
+        chal.attempts += 1;
+        return [
+          {
+            id: chal.id,
+            userId: chal.userId,
+            phone: chal.phone,
+            otpHash: chal.otpHash,
+            attempts: chal.attempts,
+            maxAttempts: chal.maxAttempts,
+            expiresAt: chal.expiresAt,
+          },
+        ];
+      }
+      return [];
+    }
+
+    if (rawSql.includes('UPDATE "OtpChallenge"') && rawSql.includes('"verifiedAt" = NOW()')) {
+      const challengeId = values[0];
+      const chal = mockOtpChallenges.find((c) => c.id === challengeId);
+      if (chal && !chal.verifiedAt && chal.attempts <= chal.maxAttempts && chal.expiresAt > new Date()) {
+        chal.verifiedAt = new Date();
+        return [{ id: chal.id }];
+      }
+      return [];
+    }
+
+    return [];
+  }),
+  $transaction: jest.fn(async (callback) => {
+    const tx = require("../lib/prisma");
+    return callback(tx);
+  }),
   review: {
     create: jest.fn(async ({ data }) => {
       const rev = { id: mockReviewAutoId++, ...data, createdAt: new Date() };
@@ -200,27 +302,62 @@ describe("KYC & Loan Platform - Comprehensive API Test Suite", () => {
   let applicantBId;
 
   beforeAll(async () => {
-    // 1. Create Applicant A
+    // 1. Create Applicant A with verified phone
     const resA = await request(app)
       .post("/auth/register")
       .send({ email: "applicant.a@example.com", name: "Applicant A", password: "Password1234!" });
     applicantAId = resA.body.user.id;
 
-    const loginA = await request(app)
-      .post("/auth/login")
-      .send({ email: "applicant.a@example.com", password: "Password1234!" });
-    applicantAToken = loginA.body.token;
+    // Enroll phone for Applicant A
+    const enrollA = await request(app)
+      .post("/auth/phone/enroll-request")
+      .send({ email: "applicant.a@example.com", password: "Password1234!", phone: "+919876543211" });
+    const { mockSms } = require("../lib/providers/sms");
+    const sentOtpA = mockSms.getSentMessages().slice(-1)[0].otp;
+    await request(app)
+      .post("/auth/phone/enroll-verify")
+      .send({ challengeId: enrollA.body.challengeId, otp: sentOtpA });
 
-    // 2. Create Applicant B
+    // Activate Applicant A with valid PIN credentials
+    const userA = mockUsers.find((u) => u.id === applicantAId);
+    if (userA) {
+      userA.isEmailVerified = true;
+      userA.isPinSet = true;
+      userA.tokenVersion = 1;
+    }
+    applicantAToken = jwt.sign(
+      { scope: "FULL_ACCESS", tokenVersion: 1 },
+      process.env.JWT_SECRET,
+      { subject: applicantAId }
+    );
+
+    // 2. Create Applicant B with verified phone
     const resB = await request(app)
       .post("/auth/register")
       .send({ email: "applicant.b@example.com", name: "Applicant B", password: "Password1234!" });
     applicantBId = resB.body.user.id;
 
-    const loginB = await request(app)
-      .post("/auth/login")
-      .send({ email: "applicant.b@example.com", password: "Password1234!" });
-    applicantBToken = loginB.body.token;
+    // Enroll phone for Applicant B
+    const enrollB = await request(app)
+      .post("/auth/phone/enroll-request")
+      .send({ email: "applicant.b@example.com", password: "Password1234!", phone: "+919876543212" });
+    const sentOtpB = mockSms.getSentMessages().slice(-1)[0].otp;
+    await request(app)
+      .post("/auth/phone/enroll-verify")
+      .send({ challengeId: enrollB.body.challengeId, otp: sentOtpB });
+
+    // Activate Applicant B with valid PIN credentials
+    const userB = mockUsers.find((u) => u.id === applicantBId);
+    if (userB) {
+      userB.isEmailVerified = true;
+      userB.isPinSet = true;
+      userB.tokenVersion = 1;
+    }
+    applicantBToken = jwt.sign(
+      { scope: "FULL_ACCESS", tokenVersion: 1 },
+      process.env.JWT_SECRET,
+      { subject: applicantBId }
+    );
 
     // 3. Create Officer User
     const officerHash = await bcrypt.hash("Password1234!", 10);
@@ -327,11 +464,19 @@ describe("KYC & Loan Platform - Comprehensive API Test Suite", () => {
       expect(res.status).toBe(400);
     });
 
-    it("login with wrong password returns 401", async () => {
+    it("login with wrong password returns 401 for staff accounts", async () => {
       const res = await request(app)
         .post("/auth/login")
-        .send({ email: "applicant.a@example.com", password: "WrongPassword!" });
+        .send({ email: "officer@example.com", password: "WrongPassword!" });
       expect(res.status).toBe(401);
+    });
+
+    it("applicant attempting password login returns 403 PIN_AUTHENTICATION_REQUIRED", async () => {
+      const res = await request(app)
+        .post("/auth/login")
+        .send({ email: "applicant.a@example.com", password: "Password1234!" });
+      expect(res.status).toBe(403);
+      expect(res.body.error).toBe("PIN_AUTHENTICATION_REQUIRED");
     });
 
     it("/auth/me with valid token returns user profile", async () => {

@@ -15,6 +15,9 @@
 # Uploads & Temporary files
 uploads/
 */uploads/
+storage_private/
+*/storage_private/
+backend/storage_private/
 temp/
 tmp/
 *.bak

@@ -75,7 +75,74 @@ async function extractFields(text, docClass = null) {
   }
 }
 
+/**
+ * Calls Copilot analysis on sanitized application data.
+ * @param {object} applicationData 
+ * @param {string|null} question 
+ */
+async function analyzeCopilot(applicationData, question = null) {
+  try {
+    const res = await fetch(`${ML_SERVICE_URL}/copilot/analyze`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Internal-Key": ML_INTERNAL_KEY,
+      },
+      body: JSON.stringify({ application: applicationData, question }),
+    });
+
+    if (!res.ok) {
+      const errText = await res.text();
+      const err = new Error(`Copilot service error (${res.status}): ${errText}`);
+      err.status = 503;
+      throw err;
+    }
+
+    return await res.json();
+  } catch (err) {
+    if (err.status) throw err;
+    console.error("Copilot ML call failed:", err.message);
+    const serviceDownErr = new Error("Copilot service is currently unavailable");
+    serviceDownErr.status = 503;
+    throw serviceDownErr;
+  }
+}
+
+/**
+ * Queries RAG Policy Assistant for KYC guidelines.
+ * @param {string} question 
+ */
+async function queryPolicy(question) {
+  try {
+    const res = await fetch(`${ML_SERVICE_URL}/policy/query`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Internal-Key": ML_INTERNAL_KEY,
+      },
+      body: JSON.stringify({ question }),
+    });
+
+    if (!res.ok) {
+      const errText = await res.text();
+      const err = new Error(`Policy assistant error (${res.status}): ${errText}`);
+      err.status = 503;
+      throw err;
+    }
+
+    return await res.json();
+  } catch (err) {
+    if (err.status) throw err;
+    console.error("Policy ML query failed:", err.message);
+    const serviceDownErr = new Error("Policy assistant service is currently unavailable");
+    serviceDownErr.status = 503;
+    throw serviceDownErr;
+  }
+}
+
 module.exports = {
   classifyFile,
   extractFields,
+  analyzeCopilot,
+  queryPolicy,
 };

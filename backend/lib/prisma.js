@@ -1,5 +1,4 @@
-const path = require("path");
-require("dotenv").config({ path: path.resolve(__dirname, "../.env") });
+require("./dbGuard");
 const { PrismaClient } = require("@prisma/client");
 
 // One shared Prisma client for the whole backend.

@@ -17,7 +17,7 @@ export default function HomePage() {
         router.push("/admin/users");
       } else if (u.role === "AUDITOR") {
         router.push("/admin/audit");
-      } else if (["OFFICER", "MANAGER", "FRAUD_ANALYST"].includes(u.role)) {
+      } else if (["OFFICER"].includes(u.role)) {
         router.push("/officer");
       } else {
         router.push("/applications");
@@ -107,7 +107,7 @@ export default function HomePage() {
           </div>
           <h3 className="font-bold text-slate-900 text-base">Strict RBAC &amp; Audit Trail</h3>
           <p className="text-sm text-slate-600 leading-relaxed">
-            Six granular roles (Applicant, Officer, Manager, Fraud Analyst, Auditor, Admin) with complete append-only 
+            Four focused roles (Applicant, Verification Officer, Compliance Auditor, Platform Admin) with complete append-only 
             audit logging of all document uploads, submissions, reviews, and streaming downloads.
           </p>
         </div>
@@ -134,8 +134,8 @@ export default function HomePage() {
             <div className="text-xs text-slate-400 mt-1">Automated Cross-Checks</div>
           </div>
           <div className="bg-slate-800/80 p-3 rounded-lg border border-slate-700">
-            <div className="text-sky-400 font-black text-xl">6 Roles</div>
-            <div className="text-xs text-slate-400 mt-1">Enforced Backend RBAC</div>
+            <div className="text-sky-400 font-black text-xl">4 Roles</div>
+            <div className="text-xs text-slate-400 mt-1">Enforced Role RBAC</div>
           </div>
         </div>
       </div>

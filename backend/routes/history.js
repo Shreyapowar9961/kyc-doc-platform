@@ -28,7 +28,7 @@ router.get("/", authenticate, async (req, res, next) => {
         { userId: user.id },
         { application: { applicantId: user.id } },
       ];
-    } else if (["OFFICER", "MANAGER", "FRAUD_ANALYST"].includes(user.role)) {
+    } else if (["OFFICER"].includes(user.role)) {
       where.application = { status: { in: ["SUBMITTED", "UNDER_REVIEW", "RECOMMENDED"] } };
     } else if (["AUDITOR", "ADMIN"].includes(user.role)) {
       // Allowed to view metadata

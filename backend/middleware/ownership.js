@@ -61,7 +61,7 @@ async function requireApplicationAccess(req, res, next) {
         // Return 404 to avoid leaking existence of other applicants' applications
         return sendError(res, 404, "Application not found");
       }
-    } else if (["OFFICER", "MANAGER", "FRAUD_ANALYST"].includes(user.role)) {
+    } else if (["OFFICER"].includes(user.role)) {
       // Staff cannot view DRAFT applications
       if (app.status === "DRAFT") {
         return sendError(res, 403, "Officers cannot view draft applications");

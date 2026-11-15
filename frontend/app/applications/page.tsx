@@ -21,6 +21,7 @@ export default function ApplicationsPage() {
   const [title, setTitle] = useState("");
   const [creating, setCreating] = useState(false);
 
+
   const fetchApps = async () => {
     try {
       setLoading(true);
@@ -87,6 +88,28 @@ export default function ApplicationsPage() {
           {errorMsg}
         </div>
       )}
+
+                  {/* In-App Notifications Banner Card */}
+      <div className="mb-6 p-4 rounded-xl border border-indigo-200 bg-indigo-50/60 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
+        <div className="flex items-start gap-3">
+          <div className="w-8 h-8 rounded-lg bg-indigo-600 text-white flex items-center justify-center font-bold text-sm shrink-0 mt-0.5">
+            🔔
+          </div>
+          <div>
+            <h4 className="text-sm font-bold text-slate-800">In-App Notification Center</h4>
+            <p className="text-xs text-slate-600 mt-0.5">
+              Track real-time status updates, document requests, and review recommendations directly in your dashboard.
+            </p>
+          </div>
+        </div>
+
+        <Link
+          href="/notifications"
+          className="px-3.5 py-1.5 text-xs font-semibold bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg transition shadow shrink-0"
+        >
+          View Notifications &rarr;
+        </Link>
+      </div>
 
       {/* Applications List */}
       {loading ? (

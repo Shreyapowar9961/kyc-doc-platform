@@ -14,8 +14,6 @@ datasource db {
 enum Role {
   APPLICANT
   OFFICER
-  MANAGER
-  FRAUD_ANALYST
   AUDITOR
   ADMIN
 }
@@ -39,26 +37,66 @@ enum Severity {
   CRITICAL
 }
 
+enum PinAttemptStatus {
+  RESERVED
+  FAILED
+  SUCCEEDED
+  CANCELLED
+  EXPIRED
+}
+
+enum TokenPurpose {
+  ACCOUNT_ACTIVATION
+  PIN_RECOVERY
+}
+
 model User {
   id           String        @id @default(cuid())
   email        String        @unique
   name         String?
   passwordHash String
   role         Role          @default(APPLICANT)
-  isActive     Boolean       @default(true)
-  createdAt    DateTime      @default(now())
-  updatedAt    DateTime      @updatedAt
-  applications Application[]
-  reviews      Review[]
-  auditLogs    AuditLog[]
+  isActive              Boolean       @default(true)
+  phone                 String?       @unique
+  isPhoneVerified       Boolean       @default(false)
+  whatsappOptIn         Boolean       @default(false)
+  whatsappConsentAt     DateTime?
+  whatsappConsentSource String?
+
+  // ─── PIN Authentication Attributes ─────────────────────────────────────────
+  pinHash               String?
+  isPinSet              Boolean          @default(false)
+  isTempPin             Boolean          @default(false)
+  tempPinExpiresAt      DateTime?
+  isEmailVerified       Boolean          @default(false)
+  emailVerifiedAt       DateTime?
+  pinFailedAttempts     Int              @default(0)     // Confirmed failed attempts in current epoch
+  lockoutEpoch          Int              @default(1)     // Monotonic epoch counter
+  pinLockedUntil        DateTime?        // Active lockout timestamp
+  pinChangedAt          DateTime?
+  tokenVersion          Int              @default(1)     // Session revocation counter
+
+  createdAt             DateTime         @default(now())
+  updatedAt             DateTime         @updatedAt
+  applications          Application[]
+  reviews               Review[]
+  auditLogs             AuditLog[]
+  otpChallenges         OtpChallenge[]
+  outboxJobs            OutboxJob[]
+  securityTokens        SecurityToken[]
+  pinLoginAttempts      PinLoginAttempt[]
+
+  @@index([role, isPinSet])
+  @@index([pinLockedUntil])
 }
 
 model Application {
   id          String            @id @default(cuid())
   applicantId String
-  title       String?
-  status      ApplicationStatus @default(DRAFT)
-  createdAt   DateTime          @default(now())
+  title           String?
+  status          ApplicationStatus @default(DRAFT)
+  submissionCycle Int               @default(1)
+  createdAt       DateTime          @default(now())
   submittedAt DateTime?
   applicant   User              @relation(fields: [applicantId], references: [id])
   documents   Document[]
@@ -138,3 +176,115 @@ model Review {
   @@index([applicationId])
   @@index([reviewerId])
 }
+
+model OtpChallenge {
+  id                String    @id @default(cuid())
+  userId            String
+  phone             String
+  purpose           String
+  otpHash           String?
+  provider          String    @default("msg91")
+  providerRequestId String?
+  attempts          Int       @default(0)
+  maxAttempts       Int       @default(3)
+  expiresAt         DateTime
+  verifiedAt        DateTime?
+  resendAfter       DateTime
+  ipAddress         String?
+  userAgent         String?
+  createdAt         DateTime  @default(now())
+  user              User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, purpose])
+  @@index([phone, createdAt])
+  @@index([providerRequestId])
+}
+
+model PendingRegistration {
+  id                String    @id @default(cuid())
+  email             String
+  name              String?
+  passwordHash      String
+  phone             String
+  provider          String    @default("msg91")
+  providerRequestId String?
+  attempts          Int       @default(0)
+  maxAttempts       Int       @default(3)
+  resendAfter       DateTime
+  expiresAt         DateTime
+  consumedAt        DateTime?
+  ipAddress         String?
+  userAgent         String?
+  createdAt         DateTime  @default(now())
+  updatedAt         DateTime  @updatedAt
+
+  @@index([email, consumedAt])
+  @@index([phone, consumedAt])
+  @@index([expiresAt])
+}
+
+model OutboxJob {
+  id              String    @id @default(cuid())
+  eventId         String
+  channel         String
+  userId          String
+  recipientMasked String
+  template        String
+  payload         Json
+  status          String    @default("PENDING")
+  attempts        Int       @default(0)
+  maxAttempts     Int       @default(3)
+  nextRetryAt     DateTime?
+  lastError       String?
+  lockedAt        DateTime?
+  lockedBy        String?
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
+  user            User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([eventId, channel])
+  @@index([status, nextRetryAt])
+  @@index([userId])
+}
+
+model SecurityToken {
+  id          String        @id @default(cuid())
+  userId      String
+  tokenHash   String        @unique
+  purpose     TokenPurpose
+  expiresAt   DateTime
+  consumedAt  DateTime?
+  ipAddress   String?
+  userAgent   String?
+  createdAt   DateTime      @default(now())
+  user        User          @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, purpose, consumedAt])
+  @@index([expiresAt])
+}
+
+model PinLoginAttempt {
+  id              String           @id @default(cuid())
+  userId          String
+  epoch           Int
+  status          PinAttemptStatus @default(RESERVED)
+  createdAt       DateTime         @default(now())
+  leaseExpiresAt  DateTime
+  settledAt       DateTime?
+  ipAddress       String?
+  user            User             @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, epoch, status])
+  @@index([leaseExpiresAt])
+}
+
+model RoleMigrationBackup {
+  id           String   @id
+  email        String
+  originalRole String
+  migratedAt   DateTime @default(now())
+
+  @@map("_RoleMigrationBackup")
+}
+
+

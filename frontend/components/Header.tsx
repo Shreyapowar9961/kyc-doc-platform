@@ -4,6 +4,7 @@ import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
 import { getCurrentUser, setToken, User } from "../lib/api";
+import NotificationBell from "./NotificationBell";
 
 export default function Header() {
   const pathname = usePathname();
@@ -20,17 +21,21 @@ export default function Header() {
     router.push("/login");
   };
 
-  const isStaff = user && ["OFFICER", "MANAGER", "FRAUD_ANALYST", "ADMIN"].includes(user.role);
+  const isStaff = user && ["OFFICER", "ADMIN"].includes(user.role);
   const isAdmin = user?.role === "ADMIN";
   const isAuditor = user && ["AUDITOR", "ADMIN"].includes(user.role);
 
   const roleColors: Record<string, string> = {
     APPLICANT: "bg-blue-900/60 text-blue-200 border-blue-700",
     OFFICER: "bg-emerald-900/60 text-emerald-200 border-emerald-700",
-    MANAGER: "bg-purple-900/60 text-purple-200 border-purple-700",
-    FRAUD_ANALYST: "bg-amber-900/60 text-amber-200 border-amber-700",
     AUDITOR: "bg-cyan-900/60 text-cyan-200 border-cyan-700",
     ADMIN: "bg-rose-900/60 text-rose-200 border-rose-700",
+  };
+  const roleDisplayNames: Record<string, string> = {
+    APPLICANT: "Applicant",
+    OFFICER: "Verification Officer",
+    AUDITOR: "Compliance Auditor",
+    ADMIN: "Platform Admin",
   };
 
   return (
@@ -117,12 +122,15 @@ export default function Header() {
                   </Link>
                 )}
 
+                {/* In-App Notification Bell for Applicants */}
+                {user.role === "APPLICANT" && <NotificationBell />}
+
                 {/* User & Role Badge */}
                 <div className="ml-3 pl-3 border-l border-slate-700 flex items-center gap-3">
                   <div className="text-right hidden md:block">
                     <p className="text-xs font-semibold text-white leading-none">{user.name || user.email}</p>
                     <span className={`inline-block mt-0.5 text-[9px] uppercase font-bold tracking-wider px-1.5 py-0.5 rounded border ${roleColors[user.role] || "bg-indigo-900/60 text-indigo-200 border-indigo-700"}`}>
-                      {user.role}
+                      {roleDisplayNames[user.role] || user.role}
                     </span>
                   </div>
                   <button

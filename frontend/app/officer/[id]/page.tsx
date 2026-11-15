@@ -11,6 +11,9 @@ import {
   Application,
   CLASS_META,
   OUTCOME_META,
+  getCopilotSummary,
+  queryCopilot,
+  CopilotAnalysisResponse,
 } from "../../../lib/api";
 
 const SEVERITY_STYLES: Record<string, { bg: string; text: string; border: string }> = {
@@ -32,9 +35,43 @@ export default function OfficerReviewDetailPage({ params }: { params: Promise<{ 
   const [error, setError] = useState("");
   const [successMsg, setSuccessMsg] = useState("");
   const [expandedDocChecks, setExpandedDocChecks] = useState<Record<number, boolean>>({});
+  const [copilot, setCopilot] = useState<CopilotAnalysisResponse | null>(null);
+  const [copilotLoading, setCopilotLoading] = useState(false);
+  const [copilotQuestion, setCopilotQuestion] = useState("");
+  const [copilotQuerying, setCopilotQuerying] = useState(false);
+  const [copilotError, setCopilotError] = useState("");
 
   const toggleDocChecks = (docId: number) => {
     setExpandedDocChecks((prev) => ({ ...prev, [docId]: !prev[docId] }));
+  };
+
+  const loadCopilot = async (id: string) => {
+    try {
+      setCopilotLoading(true);
+      setCopilotError("");
+      const data = await getCopilotSummary(id);
+      setCopilot(data);
+    } catch (err: any) {
+      console.warn("Copilot fetch failed:", err);
+    } finally {
+      setCopilotLoading(false);
+    }
+  };
+
+  const handleAskCopilot = async (overrideQ?: string) => {
+    const q = (overrideQ || copilotQuestion).trim();
+    if (!q) return;
+    try {
+      setCopilotQuerying(true);
+      setCopilotError("");
+      const res = await queryCopilot(applicationId, q);
+      setCopilot(res);
+      if (!overrideQ) setCopilotQuestion("");
+    } catch (err: any) {
+      setCopilotError(err.response?.data?.error || "Copilot query failed");
+    } finally {
+      setCopilotQuerying(false);
+    }
   };
 
   const loadData = async () => {
@@ -42,6 +79,7 @@ export default function OfficerReviewDetailPage({ params }: { params: Promise<{ 
       setLoading(true);
       const app = await getApplication(applicationId);
       setApplication(app);
+      loadCopilot(applicationId);
     } catch (err: any) {
       setError(err.response?.data?.error || "Failed to load application");
     } finally {
@@ -55,7 +93,7 @@ export default function OfficerReviewDetailPage({ params }: { params: Promise<{ 
       router.push("/login");
       return;
     }
-    if (!["OFFICER", "MANAGER", "FRAUD_ANALYST", "ADMIN"].includes(cur.role)) {
+    if (!["OFFICER", "ADMIN"].includes(cur.role)) {
       router.push("/applications");
       return;
     }
@@ -222,6 +260,255 @@ export default function OfficerReviewDetailPage({ params }: { params: Promise<{ 
             })}
           </div>
         )}
+      </div>
+
+      {/* Submitted Documents & Extracted Fields */}
+      {/* ─── AI OFFICER COPILOT CARD ────────────────────────────────────────── */}
+      <div className="bg-white rounded-xl border border-indigo-200 shadow-md overflow-hidden mb-6">
+        <div className="p-5 bg-gradient-to-r from-indigo-900 via-indigo-800 to-slate-900 text-white flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <div className="flex items-center gap-2">
+              <span className="text-xl">🤖</span>
+              <h2 className="text-base font-bold text-white tracking-wide">
+                AI Officer Copilot
+              </h2>
+              <span className="text-[11px] font-semibold px-2.5 py-0.5 rounded-full bg-indigo-500/30 text-indigo-200 border border-indigo-400/30">
+                Verification Assistant
+              </span>
+            </div>
+            <p className="text-xs text-indigo-200 mt-1">
+              Automated intelligence synthesis, identity cross-matching, and verification recommendations.
+            </p>
+          </div>
+
+          <div className="flex items-center gap-2">
+            {copilot?.responseMode && (
+              <span
+                className={`text-[10px] font-bold uppercase tracking-wider px-2.5 py-1 rounded-full border ${
+                  copilot.responseMode === "LLM"
+                    ? "bg-emerald-500/20 text-emerald-300 border-emerald-400/40"
+                    : "bg-blue-500/20 text-blue-300 border-blue-400/40"
+                }`}
+              >
+                {copilot.responseMode === "LLM" ? "⚡ Qwen2.5 1.5B (Active)" : "🛡️ Grounded Engine"}
+              </span>
+            )}
+
+            {copilot?.suggestedAction && (
+              <span
+                className={`text-[10px] font-extrabold uppercase px-3 py-1 rounded-full border ${
+                  copilot.suggestedAction === "READY_FOR_OFFICER_REVIEW"
+                    ? "bg-emerald-500/20 text-emerald-300 border-emerald-400"
+                    : copilot.suggestedAction === "MANUAL_VERIFICATION_REQUIRED"
+                    ? "bg-amber-500/20 text-amber-300 border-amber-400"
+                    : "bg-rose-500/20 text-rose-300 border-rose-400"
+                }`}
+              >
+                {copilot.suggestedAction.replace(/_/g, " ")}
+              </span>
+            )}
+
+            <button
+              onClick={() => loadCopilot(applicationId)}
+              disabled={copilotLoading}
+              className="text-xs px-3 py-1 rounded-lg bg-white/10 hover:bg-white/20 text-white font-medium transition border border-white/20 disabled:opacity-50"
+            >
+              {copilotLoading ? "Analyzing..." : "Refresh"}
+            </button>
+          </div>
+        </div>
+
+        <div className="p-5 space-y-5">
+          {copilotLoading && !copilot ? (
+            <div className="py-8 text-center text-sm text-slate-500 flex items-center justify-center gap-2">
+              <span className="animate-spin inline-block w-4 h-4 border-2 border-indigo-600 border-t-transparent rounded-full" />
+              Generating automated intelligence dossier...
+            </div>
+          ) : copilot ? (
+            <>
+              {/* Executive Summary */}
+              <div className="p-4 rounded-xl bg-indigo-50/70 border border-indigo-100">
+                <div className="text-xs font-bold uppercase tracking-wider text-indigo-900 mb-1 flex items-center gap-1.5">
+                  <span>📋</span>
+                  <span>Executive Assessment</span>
+                </div>
+                <p className="text-sm text-slate-800 leading-relaxed font-medium">
+                  {copilot.summary}
+                </p>
+              </div>
+
+              {/* Identity Consistency & Findings Grid */}
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                {/* Identity Consistency */}
+                <div className="p-4 rounded-xl border border-slate-200 bg-slate-50/60">
+                  <div className="text-xs font-bold uppercase tracking-wider text-slate-700 mb-2 flex items-center justify-between">
+                    <span className="flex items-center gap-1.5">
+                      <span>👤</span>
+                      <span>Identity Consistency</span>
+                    </span>
+                    <span
+                      className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${
+                        copilot.identityConsistency.isConsistent
+                          ? "bg-emerald-100 text-emerald-800 border border-emerald-200"
+                          : "bg-amber-100 text-amber-800 border border-amber-200"
+                      }`}
+                    >
+                      {copilot.identityConsistency.isConsistent ? "CONSISTENT" : "CHECK REQUIRED"}
+                    </span>
+                  </div>
+
+                  <div className="space-y-1.5 text-xs text-slate-700">
+                    <div className="flex items-center justify-between py-1 border-b border-slate-200/60">
+                      <span>Name Consistency:</span>
+                      <span className="font-semibold">
+                        {copilot.identityConsistency.nameMatch === true
+                          ? "✅ Matched"
+                          : copilot.identityConsistency.nameMatch === false
+                          ? "❌ Discrepancy"
+                          : "ℹ️ Single Doc"}
+                      </span>
+                    </div>
+                    <div className="flex items-center justify-between py-1 border-b border-slate-200/60">
+                      <span>Date of Birth:</span>
+                      <span className="font-semibold">
+                        {copilot.identityConsistency.dobMatch === true
+                          ? "✅ Consistent"
+                          : copilot.identityConsistency.dobMatch === false
+                          ? "❌ Mismatched"
+                          : "ℹ️ Not Cross-Checked"}
+                      </span>
+                    </div>
+                    <p className="text-[11px] text-slate-500 pt-1">
+                      {copilot.identityConsistency.details}
+                    </p>
+                  </div>
+                </div>
+
+                {/* Document Verification Findings */}
+                <div className="p-4 rounded-xl border border-slate-200 bg-slate-50/60">
+                  <div className="text-xs font-bold uppercase tracking-wider text-slate-700 mb-2 flex items-center justify-between">
+                    <span className="flex items-center gap-1.5">
+                      <span>📑</span>
+                      <span>Document Quality &amp; Confidence</span>
+                    </span>
+                    <span className="text-[10px] font-semibold text-slate-500">
+                      {copilot.documentFindings.length} File(s)
+                    </span>
+                  </div>
+
+                  <div className="space-y-2 max-h-44 overflow-y-auto pr-1">
+                    {copilot.documentFindings.map((df, idx) => (
+                      <div
+                        key={idx}
+                        className="p-2 rounded-lg bg-white border border-slate-200 text-xs flex flex-col gap-0.5"
+                      >
+                        <div className="flex items-center justify-between">
+                          <span className="font-semibold text-slate-800 capitalize">
+                            {df.documentClass.replace(/_/g, " ")}
+                          </span>
+                          <span
+                            className={`text-[9px] font-bold px-1.5 py-0.5 rounded ${
+                              df.status === "VERIFIED"
+                                ? "bg-emerald-100 text-emerald-800"
+                                : "bg-amber-100 text-amber-800"
+                            }`}
+                          >
+                            {df.status}
+                          </span>
+                        </div>
+                        <div className="text-[11px] text-slate-500 flex items-center justify-between">
+                          <span>OCR: {df.ocrQuality}</span>
+                          <span>Confidence: {(df.confidence * 100).toFixed(0)}%</span>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              </div>
+
+              {/* Risk Indicators / Missing Information if any */}
+              {((copilot.riskIndicators && copilot.riskIndicators.length > 0) ||
+                (copilot.missingInformation && copilot.missingInformation.length > 0)) && (
+                <div className="p-3.5 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-900 space-y-1">
+                  <div className="font-bold flex items-center gap-1">
+                    <span>⚠️</span>
+                    <span>Attention Flags</span>
+                  </div>
+                  {copilot.riskIndicators?.map((r, i) => (
+                    <p key={i} className="pl-4 text-amber-800 font-medium">&bull; {r}</p>
+                  ))}
+                  {copilot.missingInformation?.map((m, i) => (
+                    <p key={i} className="pl-4 text-amber-800">&bull; Missing: {m}</p>
+                  ))}
+                </div>
+              )}
+
+              {/* Interactive Q&A Assistant */}
+              <div className="pt-3 border-t border-slate-200">
+                <div className="text-xs font-bold uppercase tracking-wider text-slate-600 mb-2 flex items-center gap-1.5">
+                  <span>💬</span>
+                  <span>Ask AI Copilot About This Dossier</span>
+                </div>
+
+                <div className="flex flex-wrap gap-1.5 mb-3">
+                  {[
+                    "Does the applicant name match across all documents?",
+                    "Are the uploaded documents officially recognized?",
+                    "What is the recommended verification action?",
+                  ].map((q, idx) => (
+                    <button
+                      key={idx}
+                      onClick={() => handleAskCopilot(q)}
+                      disabled={copilotQuerying}
+                      className="text-xs px-2.5 py-1 rounded-full bg-slate-100 hover:bg-indigo-50 hover:text-indigo-700 text-slate-700 border border-slate-200 transition disabled:opacity-50"
+                    >
+                      {q}
+                    </button>
+                  ))}
+                </div>
+
+                <div className="flex gap-2">
+                  <input
+                    type="text"
+                    value={copilotQuestion}
+                    onChange={(e) => setCopilotQuestion(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter") {
+                        e.preventDefault();
+                        handleAskCopilot();
+                      }
+                    }}
+                    placeholder="Ask any verification question about this applicant..."
+                    className="flex-1 px-3.5 py-2 rounded-lg border border-slate-300 text-sm focus:ring-2 focus:ring-indigo-500 outline-none"
+                  />
+                  <button
+                    onClick={() => handleAskCopilot()}
+                    disabled={copilotQuerying || !copilotQuestion.trim()}
+                    className="px-4 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white font-semibold text-xs transition disabled:opacity-50 flex items-center gap-1.5"
+                  >
+                    {copilotQuerying ? (
+                      <span className="animate-spin inline-block w-3 h-3 border-2 border-white border-t-transparent rounded-full" />
+                    ) : (
+                      "Ask"
+                    )}
+                  </button>
+                </div>
+
+                {copilotError && (
+                  <p className="text-xs text-rose-600 mt-2 font-medium">{copilotError}</p>
+                )}
+
+                <div className="mt-2 text-[11px] text-slate-400">
+                  Limitations: {copilot.limitations}
+                </div>
+              </div>
+            </>
+          ) : (
+            <div className="text-center py-4 text-xs text-slate-400">
+              Copilot analysis not yet loaded. Click &quot;Refresh&quot; to inspect application.
+            </div>
+          )}
+        </div>
       </div>
 
       {/* Submitted Documents & Extracted Fields */}

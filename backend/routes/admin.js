@@ -11,11 +11,12 @@ const prisma = require("../lib/prisma");
 const { logAudit } = require("../lib/audit");
 const { authenticate, invalidateUserCache } = require("../middleware/auth");
 const { requireRole } = require("../middleware/ownership");
+const { generateCryptoPin, hashPin, TEMP_PIN_EXPIRY_MS } = require("../lib/pin");
 
 const router = express.Router();
 
 const roleSchema = z.object({
-  role: z.enum(["APPLICANT", "OFFICER", "MANAGER", "FRAUD_ANALYST", "AUDITOR", "ADMIN"]),
+  role: z.enum(["APPLICANT", "OFFICER", "AUDITOR", "ADMIN"]),
 });
 
 const statusSchema = z.object({
@@ -26,7 +27,7 @@ const provisionUserSchema = z.object({
   email: z.string().trim().toLowerCase().email().max(254),
   name: z.string().trim().max(100).optional(),
   password: z.string().min(10, "Password must be at least 10 characters"),
-  role: z.enum(["OFFICER", "MANAGER", "FRAUD_ANALYST", "AUDITOR", "ADMIN", "APPLICANT"]),
+  role: z.enum(["OFFICER", "AUDITOR", "ADMIN", "APPLICANT"]),
 });
 
 // ─── GET /admin/users — List all registered users (ADMIN only) ───────────────
@@ -200,6 +201,19 @@ router.patch("/users/:id/status", authenticate, requireRole("ADMIN"), async (req
   }
 });
 
+// Canonical mapping for audit log filter categories to actual database actions
+const AUDIT_ACTION_MAP = {
+  LOGIN: ["LOGIN", "LOGIN_PIN_SUCCESS", "LOGIN_FAILED", "PIN_LOGIN_FAILED", "PIN_LOGIN_LOCKED", "LOGIN_TEMP_PIN"],
+  REGISTER: ["REGISTER", "REGISTER_WITH_PIN", "REGISTER_PHONE_VERIFIED", "ACCOUNT_ACTIVATED"],
+  APP_CREATE: ["APPLICATION_CREATE", "APP_CREATE"],
+  DOC_UPLOAD: ["DOCUMENT_UPLOAD", "DOC_UPLOAD"],
+  DOC_DELETE: ["DOCUMENT_DELETE", "DOC_DELETE"],
+  DOC_DOWNLOAD: ["FILE_DOWNLOAD", "DOCUMENT_DOWNLOAD", "DOC_DOWNLOAD"],
+  APP_SUBMIT: ["APPLICATION_SUBMIT", "APP_SUBMIT"],
+  APP_REVIEW: ["REVIEW_RECOMMEND", "APP_REVIEW", "APPLICATION_STATUS_UPDATE"],
+  ROLE_CHANGE: ["ROLE_CHANGE", "STAFF_PROVISION", "USER_REACTIVATE", "USER_DEACTIVATE", "LAST_ADMIN_PROTECTION_BLOCKED"],
+};
+
 // ─── GET /admin/audit — View audit trail (AUDITOR, ADMIN) ────────────────────
 router.get("/audit", authenticate, requireRole("AUDITOR", "ADMIN"), async (req, res, next) => {
   try {
@@ -207,10 +221,16 @@ router.get("/audit", authenticate, requireRole("AUDITOR", "ADMIN"), async (req, 
     const limit = Math.min(100, Math.max(1, parseInt(req.query.limit) || 25));
     const skip = (page - 1) * limit;
 
-    const actionFilter = req.query.action || undefined;
+    const actionFilter = req.query.action ? req.query.action.trim() : undefined;
 
     const where = {};
-    if (actionFilter) where.action = actionFilter;
+    if (actionFilter && actionFilter !== "ALL") {
+      if (AUDIT_ACTION_MAP[actionFilter]) {
+        where.action = { in: AUDIT_ACTION_MAP[actionFilter] };
+      } else {
+        where.action = actionFilter;
+      }
+    }
 
     const [logs, total] = await Promise.all([
       prisma.auditLog.findMany({
@@ -233,5 +253,100 @@ router.get("/audit", authenticate, requireRole("AUDITOR", "ADMIN"), async (req, 
     next(err);
   }
 });
+
+// ─── POST /admin/applicants/:id/temp-pin — Officer-assisted temporary PIN issuance ──
+router.post(
+  "/applicants/:id/temp-pin",
+  authenticate,
+  requireRole("ADMIN", "OFFICER"),
+  async (req, res, next) => {
+    try {
+      const applicantId = req.params.id;
+      const reason = req.body.reason?.trim();
+
+      if (!reason) {
+        return res.status(400).json({ error: "Verification reason is required to issue a temporary PIN" });
+      }
+
+      const applicant = await prisma.user.findUnique({
+        where: { id: applicantId },
+      });
+
+      if (!applicant) {
+        return res.status(404).json({ error: "Applicant not found" });
+      }
+
+      if (applicant.role !== "APPLICANT") {
+        return res.status(400).json({ error: "Temporary PINs can only be issued to applicant accounts" });
+      }
+
+      // Temporary PIN issuance must NEVER activate a pending unverified account
+      if (!applicant.isActive || !applicant.isEmailVerified) {
+        return res.status(400).json({
+          error: "Cannot issue temporary PIN to an unactivated account. Applicant must verify their email address first.",
+        });
+      }
+
+      // Generate cryptographically random 8-digit temporary PIN
+      const tempPin = generateCryptoPin(8);
+      const tempPinHash = await hashPin(tempPin);
+      const expiresAt = new Date(Date.now() + TEMP_PIN_EXPIRY_MS);
+      const nextTokenVersion = (applicant.tokenVersion || 1) + 1;
+
+      // Update applicant credentials and invalidate prior sessions
+      await prisma.user.update({
+        where: { id: applicant.id },
+        data: {
+          pinHash: tempPinHash,
+          isPinSet: true,
+          isTempPin: true,
+          tempPinExpiresAt: expiresAt,
+          pinFailedAttempts: 0,
+          pinLockedUntil: null,
+          lockoutEpoch: (applicant.lockoutEpoch || 1) + 1,
+          tokenVersion: nextTokenVersion,
+        },
+      });
+
+      // Invalidate outstanding reservations
+      if (prisma.pinLoginAttempt) {
+        await prisma.pinLoginAttempt.updateMany({
+          where: {
+            userId: applicant.id,
+            status: "RESERVED",
+          },
+          data: {
+            status: "CANCELLED",
+            settledAt: new Date(),
+          },
+        });
+      }
+
+      invalidateUserCache(applicant.id);
+
+      // Audit log: Plaintext PIN is NEVER included in audit details
+      await logAudit({
+        userId: req.user.id,
+        action: "OFFICER_ISSUED_TEMP_PIN",
+        details: {
+          officerId: req.user.id,
+          applicantId: applicant.id,
+          reason,
+          ip: req.ip,
+        },
+      });
+
+      // Plaintext PIN returned ONCE to the authorized officer
+      return res.json({
+        success: true,
+        temporaryPin: tempPin,
+        expiresInMinutes: 15,
+        applicantEmail: applicant.email,
+      });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
 
 module.exports = router;

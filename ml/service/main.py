@@ -11,6 +11,8 @@ from pydantic import BaseModel
 from .ocr import ocr_document, check_tesseract_available
 from .classify import ClassifierService
 from .extract import extract_fields
+from .copilot import analyze_with_copilot
+from .rag import rag_engine
 
 app = FastAPI(
     title="KYC Document Processing ML Service",
@@ -91,6 +93,33 @@ async def extract_document_fields(
     verify_internal_key(x_internal_key)
     fields = extract_fields(payload.text, payload.doc_class)
     return {"fields": fields}
+
+class CopilotRequest(BaseModel):
+    application: dict
+    question: Optional[str] = None
+
+@app.post("/copilot/analyze")
+async def copilot_analyze(
+    payload: CopilotRequest,
+    x_internal_key: Optional[str] = Header(None)
+):
+    """AI Officer Copilot: analyzes application & cross-checks, returns intelligence summary & recommendations."""
+    verify_internal_key(x_internal_key)
+    res = analyze_with_copilot(payload.application, payload.question)
+    return res.dict()
+
+class PolicyRequest(BaseModel):
+    question: str
+
+@app.post("/policy/query")
+async def policy_query(
+    payload: PolicyRequest,
+    x_internal_key: Optional[str] = Header(None)
+):
+    """RAG-Based Policy Assistant: queries official RBI/UIDAI KYC gazettes with grounded citations."""
+    verify_internal_key(x_internal_key)
+    res = rag_engine.query(payload.question)
+    return res.dict()
 
 if __name__ == "__main__":
     import uvicorn

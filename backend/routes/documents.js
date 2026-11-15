@@ -40,7 +40,7 @@ router.get("/:id/file", authenticate, async (req, res, next) => {
       if (doc.userId !== user.id && (!doc.application || doc.application.applicantId !== user.id)) {
         return res.status(404).json({ error: "Document not found" });
       }
-    } else if (["OFFICER", "MANAGER", "FRAUD_ANALYST"].includes(user.role)) {
+    } else if (["OFFICER"].includes(user.role)) {
       // Staff can download documents of submitted applications only
       if (!doc.application || doc.application.status === "DRAFT") {
         return res.status(403).json({ error: "Cannot download documents of unsubmitted applications" });

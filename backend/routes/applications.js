@@ -23,7 +23,12 @@ const mlClient = require("../lib/mlClient");
 const { performCrossChecks } = require("../lib/crossCheck");
 const { verifyDocumentAuthenticity } = require("../lib/verification");
 const { maskAadhaar, maskPAN, sanitizeSensitiveData } = require("../utils/sanitizeSensitiveData");
-
+const {
+  enqueueSubmissionNotifications,
+  enqueueReviewNotifications,
+  enqueueStatusChangeNotification,
+  processOutboxBatch,
+} = require("../lib/notifications");
 const router = express.Router();
 
 // ─── Multer configuration (Memory storage for direct pipeline processing) ────
@@ -123,7 +128,7 @@ router.get("/", authenticate, async (req, res, next) => {
     let where = {};
     if (user.role === "APPLICANT") {
       where = { applicantId: user.id };
-    } else if (["OFFICER", "MANAGER", "FRAUD_ANALYST"].includes(user.role)) {
+    } else if (["OFFICER"].includes(user.role)) {
       // Staff see submitted applications
       where = { status: { in: ["SUBMITTED", "UNDER_REVIEW", "RECOMMENDED"] } };
     } else if (["ADMIN", "AUDITOR"].includes(user.role)) {
@@ -416,38 +421,83 @@ router.post(
         return res.status(400).json({ error: "Application must contain at least 2 documents to submit for verification" });
       }
 
-      // 1. Update application status to SUBMITTED
-      const updatedApp = await prisma.application.update({
-        where: { id: app.id },
-        data: {
-          status: "SUBMITTED",
-          submittedAt: new Date(),
-        },
-      });
+      // 1. Calculate submission cycle and perform atomic submission update
+      const currentCycle = app.submissionCycle || 1;
+      const nextCycle = app.status === "DRAFT" ? currentCycle : currentCycle + 1;
 
-      // 2. Perform Cross-Checks (R2)
-      try {
-        const checkResults = performCrossChecks(app.documents);
-        for (const cr of checkResults) {
-          await prisma.checkResult.create({
+      let updatedApp;
+      if (prisma.$transaction) {
+        updatedApp = await prisma.$transaction(async (tx) => {
+          const updated = await tx.application.update({
+            where: { id: app.id },
             data: {
-              applicationId: app.id,
-              check: cr.check,
-              severity: cr.severity,
-              reasonCode: cr.reasonCode,
-              message: cr.message,
-              evidence: cr.evidence,
+              status: "SUBMITTED",
+              submittedAt: new Date(),
+              submissionCycle: nextCycle,
             },
           });
-        }
-      } catch (checkErr) {
-        console.warn("Cross-check execution error (non-blocking for R1):", checkErr.message);
+
+          // Perform Cross-Checks
+          try {
+            const checkResults = performCrossChecks(app.documents);
+            for (const cr of checkResults) {
+              await tx.checkResult.create({
+                data: {
+                  applicationId: app.id,
+                  check: cr.check,
+                  severity: cr.severity,
+                  reasonCode: cr.reasonCode,
+                  message: cr.message,
+                  evidence: cr.evidence,
+                },
+              });
+            }
+          } catch (checkErr) {
+            console.warn("Cross-check execution error (non-blocking for R1):", checkErr.message);
+          }
+
+          // Fetch applicant profile for contact and consent
+          const applicant = await tx.user.findUnique({
+            where: { id: req.user.id },
+            select: { id: true, email: true, phone: true, isPhoneVerified: true, whatsappOptIn: true },
+          });
+
+          // Enqueue transactional outbox notifications
+          if (tx.outboxJob && applicant) {
+            await enqueueSubmissionNotifications(tx, { application: updated, applicant });
+          }
+
+          await tx.auditLog.create({
+            data: {
+              userId: req.user.id,
+              action: "APPLICATION_SUBMIT",
+              details: { applicationId: app.id, documentsCount: app.documents.length, cycle: nextCycle },
+            },
+          });
+
+          return updated;
+        });
+      } else {
+        updatedApp = await prisma.application.update({
+          where: { id: app.id },
+          data: {
+            status: "SUBMITTED",
+            submittedAt: new Date(),
+            submissionCycle: nextCycle,
+          },
+        });
+        await logAudit({
+          userId: req.user.id,
+          action: "APPLICATION_SUBMIT",
+          details: { applicationId: app.id, documentsCount: app.documents.length, cycle: nextCycle },
+        });
       }
 
-      await logAudit({
-        userId: req.user.id,
-        action: "APPLICATION_SUBMIT",
-        details: { applicationId: app.id, documentsCount: app.documents.length },
+      // Asynchronously process outbox batch post-commit (non-blocking)
+      setImmediate(() => {
+        processOutboxBatch().catch((err) =>
+          console.error("Outbox background processor error:", err.message)
+        );
       });
 
       res.json({ success: true, application: updatedApp });
@@ -466,7 +516,7 @@ const reviewSchema = z.object({
 router.post(
   "/:id/review",
   authenticate,
-  requireRole("OFFICER", "MANAGER"),
+  requireRole("OFFICER"),
   requireApplicationAccess,
   async (req, res, next) => {
     try {
@@ -509,6 +559,32 @@ router.post(
         details: { applicationId: app.id, recommendation, reason, nextStatus },
       });
 
+      // Enqueue review notification for applicant
+      try {
+        const applicant = await prisma.user.findUnique({
+          where: { id: app.applicantId },
+          select: { id: true, email: true, phone: true, isPhoneVerified: true, whatsappOptIn: true },
+        });
+        if (applicant && prisma.outboxJob) {
+          await enqueueReviewNotifications(prisma, { review, application: app, applicant });
+          if (nextStatus === "UNDER_REVIEW" && app.status !== "UNDER_REVIEW") {
+            await enqueueStatusChangeNotification(prisma, {
+              application: { id: app.id },
+              applicant,
+              previousStatus: app.status,
+              nextStatus: "UNDER_REVIEW",
+            });
+          }
+          setImmediate(() => {
+            processOutboxBatch().catch((err) =>
+              console.error("Outbox background processor error:", err.message)
+            );
+          });
+        }
+      } catch (notifErr) {
+        console.warn("Review notification enqueue error:", notifErr.message);
+      }
+
       res.status(201).json({ review, status: nextStatus });
     } catch (err) {
       next(err);
@@ -516,4 +592,170 @@ router.post(
   }
 );
 
+
+/**
+ * PATCH /applications/:id/status - Update Application Status
+ * Officer/Manager/Admin can advance status (UNDER_REVIEW, RECOMMENDED, APPROVED, REJECTED)
+ * Automatically triggers in-app status change notifications for the applicant.
+ */
+router.patch(
+  "/:id/status",
+  authenticate,
+  requireRole("OFFICER", "ADMIN"),
+  requireApplicationAccess,
+  async (req, res, next) => {
+    try {
+      const { status, note } = req.body;
+      const validStatuses = ["DRAFT", "SUBMITTED", "UNDER_REVIEW", "RECOMMENDED", "APPROVED", "REJECTED"];
+      if (!status || !validStatuses.includes(status)) {
+        return res.status(400).json({ error: `Invalid status '${status}'. Allowed values: ${validStatuses.join(", ")}` });
+      }
+
+      const app = req.application;
+      const previousStatus = app.status;
+
+      // Schema enum supports DRAFT, SUBMITTED, UNDER_REVIEW, RECOMMENDED
+      const dbStatus = (status === "APPROVED" || status === "REJECTED") ? "RECOMMENDED" : status;
+
+      const updated = await prisma.application.update({
+        where: { id: app.id },
+        data: { status: dbStatus },
+      });
+
+      await logAudit({
+        userId: req.user.id,
+        action: "APPLICATION_STATUS_UPDATE",
+        details: { applicationId: app.id, previousStatus, requestedStatus: status, dbStatus, note },
+      });
+
+      const applicant = await prisma.user.findUnique({
+        where: { id: app.applicantId },
+        select: { id: true, email: true, name: true },
+      });
+
+      if (applicant) {
+        await enqueueStatusChangeNotification(prisma, {
+          application: updated,
+          applicant,
+          previousStatus,
+          nextStatus: status,
+          customMessage: note,
+        });
+      }
+
+      res.json({
+        success: true,
+        applicationId: app.id,
+        previousStatus,
+        status,
+        dbStatus,
+      });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+// ─── AI Officer Copilot Endpoints ──────────────────────────────────────────
+function prepareCopilotApplicationData(app) {
+  return {
+    id: app.id,
+    title: app.title,
+    status: app.status,
+    applicant: app.applicant
+      ? {
+          id: app.applicant.id,
+          name: app.applicant.name,
+          email: app.applicant.email,
+        }
+      : null,
+    documents: (app.documents || []).map((d) => ({
+      id: d.id,
+      originalName: d.originalName,
+      class: d.class,
+      confidence: d.confidence,
+      ocrChars: d.extractedText ? d.extractedText.length : 0,
+      extractedData: d.extractedData ? sanitizeSensitiveData(d.extractedData) : null,
+    })),
+    checks: (app.checks || []).map((c) => ({
+      check: c.check || c.checkName || "Check",
+      severity: c.severity,
+      message: c.message,
+    })),
+    reviews: (app.reviews || []).map((r) => ({
+      recommendation: r.recommendation,
+      notes: r.notes,
+      reviewedAt: r.createdAt,
+    })),
+  };
+}
+
+/**
+ * GET /applications/:id/copilot/summary
+ * Generates automated application intelligence and verification recommendations.
+ */
+router.get(
+  "/:id/copilot/summary",
+  authenticate,
+  requireRole("OFFICER", "ADMIN"),
+  requireApplicationAccess,
+  async (req, res, next) => {
+    try {
+      const sanitizedApp = prepareCopilotApplicationData(req.application);
+      const copilotResult = await mlClient.analyzeCopilot(sanitizedApp);
+
+      await logAudit({
+        userId: req.user.id,
+        action: "COPILOT_SUMMARY_ACCESSED",
+        details: {
+          applicationId: req.application.id,
+          responseMode: copilotResult.responseMode,
+          suggestedAction: copilotResult.suggestedAction,
+        },
+      });
+
+      res.json(copilotResult);
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+/**
+ * POST /applications/:id/copilot/query
+ * Submits targeted verification questions to the Copilot for this application.
+ */
+router.post(
+  "/:id/copilot/query",
+  authenticate,
+  requireRole("OFFICER", "ADMIN"),
+  requireApplicationAccess,
+  async (req, res, next) => {
+    try {
+      const { question } = req.body;
+      if (!question || typeof question !== "string" || question.trim().length < 2) {
+        return res.status(400).json({ error: "Question must be at least 2 characters" });
+      }
+
+      const sanitizedApp = prepareCopilotApplicationData(req.application);
+      const copilotResult = await mlClient.analyzeCopilot(sanitizedApp, question.trim());
+
+      await logAudit({
+        userId: req.user.id,
+        action: "COPILOT_QUERY_SUBMITTED",
+        details: {
+          applicationId: req.application.id,
+          question: question.trim(),
+          responseMode: copilotResult.responseMode,
+        },
+      });
+
+      res.json(copilotResult);
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
 module.exports = router;
+

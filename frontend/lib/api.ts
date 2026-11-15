@@ -83,7 +83,7 @@ api.interceptors.response.use(
 );
 
 // ─── Type Definitions ────────────────────────────────────────────────────────
-export type Role = "APPLICANT" | "OFFICER" | "MANAGER" | "FRAUD_ANALYST" | "AUDITOR" | "ADMIN";
+export type Role = "APPLICANT" | "OFFICER" | "AUDITOR" | "ADMIN";
 export type ApplicationStatus = "DRAFT" | "SUBMITTED" | "UNDER_REVIEW" | "RECOMMENDED";
 export type DocOutcome = "CLASSIFIED" | "NEEDS_REVIEW" | "UNREADABLE";
 export type Severity = "INFO" | "WARNING" | "CRITICAL";
@@ -93,6 +93,12 @@ export interface User {
   email: string;
   name?: string;
   role: Role;
+  phone?: string | null;
+  isPhoneVerified?: boolean;
+  isEmailVerified?: boolean;
+  isPinSet?: boolean;
+  isTempPin?: boolean;
+  whatsappOptIn?: boolean;
 }
 
 export interface VerificationCheck {
@@ -215,10 +221,141 @@ export const OUTCOME_META: Record<DocOutcome, { label: string; color: string }> 
 };
 
 // ─── API Methods ─────────────────────────────────────────────────────────────
+
+// Applicant Option A & Staff: Email + Password Login
 export async function login(email: string, password: string) {
   const res = await api.post("/auth/login", { email, password });
-  setToken(res.data.token);
-  setCurrentUser(res.data.user);
+  if (res.data.token) {
+    setToken(res.data.token);
+    setCurrentUser(res.data.user);
+  }
+  return res.data;
+}
+
+// Applicant Option B: Phone + OTP Login
+export async function sendLoginPhoneOtp(phone: string) {
+  const res = await api.post("/auth/login-otp/send", { phone });
+  return res.data;
+}
+
+export async function verifyLoginPhoneOtp(challengeId: string, otp: string, phone?: string) {
+  const res = await api.post("/auth/login-otp/verify", { challengeId, otp, phone });
+  if (res.data.token) {
+    setToken(res.data.token);
+    setCurrentUser(res.data.user);
+  }
+  return res.data;
+}
+
+export async function resendLoginPhoneOtp(challengeId: string) {
+  const res = await api.post("/auth/login-otp/resend", { challengeId });
+  return res.data;
+}
+
+// Registration with Mandatory Phone Verification
+export async function sendRegisterOtp(data: { name?: string; email: string; password: string; phone: string }) {
+  const res = await api.post("/auth/register/send-otp", data);
+  return res.data;
+}
+
+export async function verifyRegisterOtp(registrationId: string, otp: string) {
+  const res = await api.post("/auth/register/verify-otp", { registrationId, otp });
+  if (res.data.token) {
+    setToken(res.data.token);
+    setCurrentUser(res.data.user);
+  }
+  return res.data;
+}
+
+export async function resendRegisterOtp(registrationId: string) {
+  const res = await api.post("/auth/register/resend-otp", { registrationId });
+  return res.data;
+}
+
+// ─── PIN Authentication & Account Lifecycle ──────────────────────────────────
+
+export async function registerWithPin(data: {
+  email: string;
+  name?: string;
+  phone?: string;
+  pin: string;
+}) {
+  const res = await api.post("/auth/register", data);
+  return res.data;
+}
+
+export async function activateAccount(token: string) {
+  const res = await api.post("/auth/activate", { token });
+  return res.data;
+}
+
+export async function resendActivation(email: string) {
+  const res = await api.post("/auth/activate/resend", { email });
+  return res.data;
+}
+
+export async function loginWithPin(identifier: string, pin: string) {
+  const res = await api.post("/auth/pin/login", { identifier, pin });
+  if (res.data.token) {
+    setToken(res.data.token);
+    setCurrentUser(res.data.user);
+  }
+  return res.data;
+}
+
+export async function changePin(currentPin: string, newPin: string) {
+  const res = await api.post("/auth/pin/change", { currentPin, newPin });
+  if (res.data.token) {
+    setToken(res.data.token);
+  }
+  return res.data;
+}
+
+export async function forgotPin(identifier: string) {
+  const res = await api.post("/auth/pin/forgot", { identifier });
+  return res.data;
+}
+
+export async function resetPin(token: string, newPin: string) {
+  const res = await api.post("/auth/pin/reset", { token, newPin });
+  return res.data;
+}
+
+export async function logout() {
+  try {
+    await api.post("/auth/logout");
+  } catch (_) {}
+  setToken(null);
+  setCurrentUser(null);
+}
+
+// Legacy helpers
+export async function verifyLoginOtp(challengeId: string, otp: string) {
+  const res = await api.post("/auth/login-otp/verify", { challengeId, otp });
+  if (res.data.token) {
+    setToken(res.data.token);
+    setCurrentUser(res.data.user);
+  }
+  return res.data;
+}
+
+export async function resendLoginOtp(challengeId: string) {
+  const res = await api.post("/auth/login-otp/resend", { challengeId });
+  return res.data;
+}
+
+export async function enrollPhoneRequest(email: string, password: string, phone: string) {
+  const res = await api.post("/auth/phone/enroll-request", { email, password, phone });
+  return res.data;
+}
+
+export async function enrollPhoneVerify(challengeId: string, otp: string) {
+  const res = await api.post("/auth/phone/enroll-verify", { challengeId, otp });
+  return res.data;
+}
+
+export async function updateWhatsappConsent(optIn: boolean) {
+  const res = await api.patch("/auth/whatsapp-consent", { optIn });
   return res.data;
 }
 
@@ -314,3 +451,111 @@ export async function downloadFile(docId: number, filename: string) {
   link.click();
   link.remove();
 }
+
+// ─── In-App Notifications API ────────────────────────────────────────────────
+export interface InAppNotification {
+  id: string;
+  template: string;
+  title: string;
+  message: string;
+  applicationId: string | null;
+  link: string | null;
+  status: "UNREAD" | "READ";
+  isRead: boolean;
+  readAt: string | null;
+  createdAt: string;
+}
+
+export async function getNotifications(status?: string, limit = 50): Promise<{ notifications: InAppNotification[]; unreadCount: number }> {
+  const params = new URLSearchParams();
+  if (status) params.append("status", status);
+  params.append("limit", limit.toString());
+  const res = await api.get(`/notifications?${params.toString()}`);
+  return res.data;
+}
+
+export async function getUnreadNotificationCount(): Promise<{ unreadCount: number }> {
+  const res = await api.get("/notifications/unread-count");
+  return res.data;
+}
+
+export async function markNotificationAsRead(id: string): Promise<{ success: boolean }> {
+  const res = await api.patch(`/notifications/${id}/read`);
+  return res.data;
+}
+
+export async function markAllNotificationsAsRead(): Promise<{ success: boolean; markedCount: number }> {
+  const res = await api.patch("/notifications/read-all");
+  return res.data;
+}
+
+export async function updateApplicationStatus(id: string, status: string, note?: string) {
+  const res = await api.patch(`/applications/${id}/status`, { status, note });
+  return res.data;
+}
+
+// ─── AI Officer Copilot & RAG Policy Assistant API ───────────────────────────
+export interface DocumentFinding {
+  documentId?: number;
+  originalName?: string;
+  documentClass: string;
+  confidence: number;
+  ocrQuality: string;
+  status: string;
+  observations: string;
+}
+
+export interface IdentityConsistency {
+  isConsistent: boolean;
+  dobMatch?: boolean;
+  nameMatch?: boolean;
+  details: string;
+}
+
+export interface CopilotAnalysisResponse {
+  applicationId: string;
+  summary: string;
+  documentFindings: DocumentFinding[];
+  identityConsistency: IdentityConsistency;
+  riskIndicators: string[];
+  missingInformation: string[];
+  suggestedAction: "READY_FOR_OFFICER_REVIEW" | "MANUAL_VERIFICATION_REQUIRED" | "ADDITIONAL_DOCUMENTS_REQUIRED" | string;
+  supportingEvidence: string;
+  limitations: string;
+  generatedAt: string;
+  responseMode: "LLM" | "DETERMINISTIC_FALLBACK" | string;
+}
+
+export interface Citation {
+  documentTitle: string;
+  issuingAuthority: string;
+  section: string;
+  effectiveDate: string;
+  sourceUrl: string;
+  relevantExcerpt: string;
+}
+
+export interface PolicyQueryResponse {
+  question: string;
+  answer: string;
+  citations: Citation[];
+  retrievedEvidence: string[];
+  limitations: string;
+  responseMode: string;
+}
+
+export async function getCopilotSummary(applicationId: string): Promise<CopilotAnalysisResponse> {
+  const res = await api.get(`/applications/${applicationId}/copilot/summary`);
+  return res.data;
+}
+
+export async function queryCopilot(applicationId: string, question: string): Promise<CopilotAnalysisResponse> {
+  const res = await api.post(`/applications/${applicationId}/copilot/query`, { question });
+  return res.data;
+}
+
+export async function queryPolicyAssistant(question: string): Promise<PolicyQueryResponse> {
+  const res = await api.post("/policy/ask", { question });
+  return res.data;
+}
+
